@@ -1,0 +1,1378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>School Fees Management System</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body, #root { height: 100%; }
+    body { font-family: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #f0f4ff; }
+    ::-webkit-scrollbar-thumb { background: #c5cae9; border-radius: 3px; }
+    @media print {
+      body * { visibility: hidden; }
+      #receipt-print, #receipt-print * { visibility: visible; }
+      #receipt-print { position: fixed; left: 0; top: 0; width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useCallback, useRef } = React;
+
+    // ─── HELPERS & CONSTANTS ──────────────────────────────────────────────────
+    const CURRENCY = "₦";
+    const fmt = (n) => `${CURRENCY}${Number(n || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const fmtS = (n) => `${CURRENCY}${Number(n || 0).toLocaleString("en-NG")}`;
+    const genId = () => Math.random().toString(36).slice(2, 10);
+    const genAdmNo = (students) => `GFA/${new Date().getFullYear()}/${String(students.length + 1).padStart(4, "0")}`;
+
+    const ROLES = { ADMIN: "admin", ACCOUNTANT: "accountant" };
+    const GENDERS = ["Male", "Female"];
+    const PAYMENT_METHODS = ["Cash", "Bank Transfer", "POS", "Online Payment", "Cheque"];
+    const STATUS_COLORS = {
+      "Fully Paid":     { bg: "#e8f5e9", text: "#1b5e20", border: "#4caf50" },
+      "Partially Paid": { bg: "#fff8e1", text: "#e65100", border: "#ffc107" },
+      "Owing":          { bg: "#fce4ec", text: "#b71c1c", border: "#ef5350" },
+      "Overpaid":       { bg: "#e3f2fd", text: "#0d47a1", border: "#2196f3" },
+    };
+
+    function getTotalFee(fs) {
+      if (!fs) return 0;
+      return Number(fs.baseFee) + (fs.extras || []).reduce((s, e) => s + Number(e.amount), 0);
+    }
+    function getTermBalance(studentId, termId, payments, feeStructures, students) {
+      const st = students.find(s => s.id === studentId);
+      if (!st) return { totalFee: 0, totalPaid: 0, balance: 0 };
+      const fs = feeStructures.find(f => f.termId === termId && f.classId === st.classId);
+      const totalFee = getTotalFee(fs);
+      const totalPaid = payments.filter(p => p.studentId === studentId && p.termId === termId).reduce((s, p) => s + Number(p.amount), 0);
+      return { totalFee, totalPaid, balance: totalFee - totalPaid };
+    }
+    function getPayStatus(totalFee, totalPaid) {
+      if (totalFee === 0) return "Owing";
+      if (totalPaid > totalFee) return "Overpaid";
+      if (totalPaid === totalFee) return "Fully Paid";
+      if (totalPaid > 0) return "Partially Paid";
+      return "Owing";
+    }
+
+    // ─── SEED DATA ────────────────────────────────────────────────────────────
+    const SEED_USERS = [
+      { id: "u1", username: "admin", password: "Admin@123", role: ROLES.ADMIN, name: "System Administrator", email: "admin@school.edu.ng", isSystemAdmin: true },
+      { id: "u2", username: "accountant", password: "Acct@123", role: ROLES.ACCOUNTANT, name: "Jane Okonkwo", email: "accountant@school.edu.ng", isSystemAdmin: false },
+    ];
+    const SEED_SCHOOL = { name: "Greenfield Academy", address: "12 Education Crescent, Victoria Island, Lagos", phone: "+234 801 234 5678", email: "info@greenfieldacademy.edu.ng", currency: "NGN", receiptFooter: "Thank you for investing in your child's future. God bless you.", logo: null };
+    const SEED_CLASSES = [
+      { id: "c1", name: "KG 1", level: 1 }, { id: "c2", name: "KG 2", level: 2 },
+      { id: "c3", name: "Nursery", level: 3 }, { id: "c4", name: "Primary 1", level: 4 },
+      { id: "c5", name: "Primary 2", level: 5 }, { id: "c6", name: "Primary 3", level: 6 },
+      { id: "c7", name: "Primary 4", level: 7 }, { id: "c8", name: "Primary 5", level: 8 },
+    ];
+    const SEED_SESSIONS = [
+      { id: "s1", name: "2024/2025 Session", active: false },
+      { id: "s2", name: "2025/2026 Session", active: true },
+    ];
+    const SEED_TERMS = [
+      { id: "t1", sessionId: "s2", name: "First Term",  startDate: "2025-09-08", endDate: "2025-12-13", active: true },
+      { id: "t2", sessionId: "s2", name: "Second Term", startDate: "2026-01-12", endDate: "2026-04-04", active: false },
+      { id: "t3", sessionId: "s2", name: "Third Term",  startDate: "2026-04-27", endDate: "2026-07-25", active: false },
+      { id: "t4", sessionId: "s1", name: "First Term",  startDate: "2024-09-09", endDate: "2024-12-14", active: false },
+      { id: "t5", sessionId: "s1", name: "Second Term", startDate: "2025-01-13", endDate: "2025-04-05", active: false },
+    ];
+    const SEED_FEE_STRUCTURES = [
+      { id: "fs1", termId: "t1", classId: "c1", baseFee: 45000, extras: [{ name: "Uniform", amount: 5000 }, { name: "Books", amount: 8000 }] },
+      { id: "fs2", termId: "t1", classId: "c2", baseFee: 45000, extras: [{ name: "Uniform", amount: 5000 }, { name: "Books", amount: 8000 }] },
+      { id: "fs3", termId: "t1", classId: "c3", baseFee: 50000, extras: [{ name: "Uniform", amount: 5500 }, { name: "Books", amount: 9000 }] },
+      { id: "fs4", termId: "t1", classId: "c4", baseFee: 55000, extras: [{ name: "Uniform", amount: 6000 }, { name: "Books", amount: 10000 }] },
+      { id: "fs5", termId: "t1", classId: "c5", baseFee: 55000, extras: [{ name: "Uniform", amount: 6000 }, { name: "Books", amount: 10000 }] },
+      { id: "fs6", termId: "t1", classId: "c6", baseFee: 60000, extras: [{ name: "Uniform", amount: 6500 }, { name: "Books", amount: 11000 }] },
+      { id: "fs7", termId: "t1", classId: "c7", baseFee: 60000, extras: [{ name: "Uniform", amount: 6500 }, { name: "Books", amount: 11000 }] },
+      { id: "fs8", termId: "t1", classId: "c8", baseFee: 65000, extras: [{ name: "Uniform", amount: 7000 }, { name: "Books", amount: 12000 }] },
+    ];
+    const SEED_STUDENTS = [
+      { id: "st1", admNo: "GFA/2025/0001", fullName: "Adaeze Okafor",      classId: "c4", gender: "Female", dob: "2017-03-15", address: "5 Broad Street, Lagos Island",       parentName: "Mrs. Ngozi Okafor",    parentPhone: "08031234567", createdAt: "2025-09-01" },
+      { id: "st2", admNo: "GFA/2025/0002", fullName: "Emeka Nwosu",        classId: "c5", gender: "Male",   dob: "2016-07-22", address: "23 Adeola Odeku, VI",               parentName: "Mr. Chukwuma Nwosu",   parentPhone: "07041234567", createdAt: "2025-09-01" },
+      { id: "st3", admNo: "GFA/2025/0003", fullName: "Fatima Bello",       classId: "c3", gender: "Female", dob: "2019-11-03", address: "Block 4 Dolphin Estate, Ikoyi",     parentName: "Mr. Ahmed Bello",      parentPhone: "08091234567", createdAt: "2025-09-01" },
+      { id: "st4", admNo: "GFA/2025/0004", fullName: "Tunde Adeyemi",      classId: "c6", gender: "Male",   dob: "2015-05-10", address: "78 Awolowo Road, Ikoyi",            parentName: "Dr. Kunle Adeyemi",    parentPhone: "09011234567", createdAt: "2025-09-01" },
+      { id: "st5", admNo: "GFA/2025/0005", fullName: "Blessing Eze",       classId: "c2", gender: "Female", dob: "2020-01-28", address: "14 Karimu Kotun, VI",               parentName: "Mrs. Chioma Eze",      parentPhone: "08021234567", createdAt: "2025-09-01" },
+      { id: "st6", admNo: "GFA/2025/0006", fullName: "Oluwaseun Babatunde",classId: "c7", gender: "Male",   dob: "2014-09-14", address: "3 Norman Williams Street, Ikoyi",  parentName: "Chief Babatunde",      parentPhone: "08051234567", createdAt: "2025-09-01" },
+      { id: "st7", admNo: "GFA/2025/0007", fullName: "Chidinma Obi",       classId: "c8", gender: "Female", dob: "2013-06-20", address: "22 Cooper Road, Ikoyi",             parentName: "Mr. Ifeanyi Obi",      parentPhone: "07031234567", createdAt: "2025-09-01" },
+      { id: "st8", admNo: "GFA/2025/0008", fullName: "Ibrahim Musa",       classId: "c1", gender: "Male",   dob: "2021-04-05", address: "56 Glover Road, Ikoyi",             parentName: "Mallam Yusuf Musa",    parentPhone: "08061234567", createdAt: "2025-09-01" },
+    ];
+    const SEED_PAYMENTS = [
+      { id: "p1", studentId: "st1", termId: "t1", sessionId: "s2", amount: 55000, method: "Bank Transfer",  date: "2025-09-10", note: "Full payment",  discount: 0, receiptNo: "RCP/001" },
+      { id: "p2", studentId: "st2", termId: "t1", sessionId: "s2", amount: 40000, method: "Cash",           date: "2025-09-12", note: "Part payment",  discount: 0, receiptNo: "RCP/002" },
+      { id: "p3", studentId: "st3", termId: "t1", sessionId: "s2", amount: 64500, method: "POS",            date: "2025-09-08", note: "Full payment",  discount: 0, receiptNo: "RCP/003" },
+      { id: "p4", studentId: "st4", termId: "t1", sessionId: "s2", amount: 77500, method: "Bank Transfer",  date: "2025-09-09", note: "Full payment",  discount: 0, receiptNo: "RCP/004" },
+      { id: "p5", studentId: "st6", termId: "t1", sessionId: "s2", amount: 50000, method: "Online Payment", date: "2025-09-11", note: "Installment 1", discount: 0, receiptNo: "RCP/005" },
+      { id: "p6", studentId: "st7", termId: "t1", sessionId: "s2", amount: 84000, method: "Bank Transfer",  date: "2025-09-08", note: "Full payment",  discount: 0, receiptNo: "RCP/006" },
+    ];
+
+    // ─── DESIGN TOKENS ────────────────────────────────────────────────────────
+    const C = {
+      primary: "#0d47a1", primary2: "#1565c0", primaryLight: "#e3f2fd",
+      gold: "#ffd600", emerald: "#00897b", emeraldLight: "#e0f2f1",
+      success: "#2e7d32", successLight: "#e8f5e9",
+      danger: "#c62828", dangerLight: "#fce4ec",
+      warning: "#e65100", warningLight: "#fff8e1",
+      text: "#1a1a2e", textSub: "#546e7a", textMuted: "#90a4ae",
+      border: "#e8eaf6", bg: "#f0f4ff", card: "#ffffff",
+    };
+    const IS = { width: "100%", padding: "10px 13px", border: `1.5px solid ${C.border}`, borderRadius: 9, fontSize: 14, color: C.text, background: "#fafbff", outline: "none", boxSizing: "border-box", fontFamily: "inherit" };
+    const SS = { ...IS, appearance: "auto" };
+    const BP = { background: `linear-gradient(135deg, ${C.primary}, ${C.primary2})`, color: "#fff", border: "none", borderRadius: 10, padding: "11px 22px", fontSize: 13, fontWeight: 700, cursor: "pointer", letterSpacing: 0.3 };
+    const BS = { background: "#fff", color: C.primary, border: `2px solid ${C.primary}`, borderRadius: 10, padding: "9px 20px", fontSize: 13, fontWeight: 700, cursor: "pointer" };
+    const BD = { background: "#fff", color: C.danger, border: `2px solid #ef5350`, borderRadius: 10, padding: "9px 20px", fontSize: 13, fontWeight: 700, cursor: "pointer" };
+
+    // ─── SHARED COMPONENTS ────────────────────────────────────────────────────
+    function SchoolLogo({ logo, size = 38, fontSize = 20 }) {
+      if (logo) return (
+        <div style={{ width: size, height: size, borderRadius: 10, overflow: "hidden", flexShrink: 0, background: C.gold }}>
+          <img src={logo} alt="Logo" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+        </div>
+      );
+      return <div style={{ width: size, height: size, borderRadius: 10, background: C.gold, display: "flex", alignItems: "center", justifyContent: "center", fontSize, flexShrink: 0 }}>🏫</div>;
+    }
+
+    function Avatar({ name = "?", size = 36, color = C.primary }) {
+      const ini = name.split(" ").slice(0, 2).map(w => w[0]).join("").toUpperCase();
+      return <div style={{ width: size, height: size, borderRadius: "50%", background: color, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, fontSize: size * 0.36, flexShrink: 0, userSelect: "none" }}>{ini}</div>;
+    }
+
+    function Badge({ status }) {
+      const col = STATUS_COLORS[status] || STATUS_COLORS["Owing"];
+      return <span style={{ background: col.bg, color: col.text, border: `1px solid ${col.border}`, borderRadius: 20, padding: "2px 10px", fontSize: 11, fontWeight: 700, whiteSpace: "nowrap" }}>{status}</span>;
+    }
+
+    function StatCard({ label, value, icon, accent, sub }) {
+      return (
+        <div style={{ background: C.card, borderRadius: 14, padding: "18px 20px", border: `1px solid ${C.border}`, boxShadow: "0 2px 8px rgba(13,71,161,0.06)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+            <div>
+              <div style={{ fontSize: 11, color: C.textMuted, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.8, marginBottom: 7 }}>{label}</div>
+              <div style={{ fontSize: 22, fontWeight: 800, color: C.text, lineHeight: 1 }}>{value}</div>
+              {sub && <div style={{ fontSize: 11, color: C.textMuted, marginTop: 4 }}>{sub}</div>}
+            </div>
+            <div style={{ width: 44, height: 44, borderRadius: 12, background: accent || C.primaryLight, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22 }}>{icon}</div>
+          </div>
+        </div>
+      );
+    }
+
+    function Modal({ title, onClose, children, wide }) {
+      return (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(10,37,64,0.6)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <div style={{ background: C.card, borderRadius: 18, width: "100%", maxWidth: wide ? 800 : 540, maxHeight: "92vh", overflow: "auto", boxShadow: "0 32px 80px rgba(0,0,0,0.3)" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "20px 24px 16px", borderBottom: `1px solid ${C.border}`, position: "sticky", top: 0, background: C.card, zIndex: 1 }}>
+              <h2 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: C.primary }}>{title}</h2>
+              <button onClick={onClose} style={{ background: C.bg, border: "none", borderRadius: 8, width: 32, height: 32, cursor: "pointer", fontSize: 18, color: C.textSub }}>✕</button>
+            </div>
+            <div style={{ padding: 24 }}>{children}</div>
+          </div>
+        </div>
+      );
+    }
+
+    function Field({ label, children, required }) {
+      return (
+        <div style={{ marginBottom: 14 }}>
+          <label style={{ display: "block", fontSize: 11, fontWeight: 700, color: C.textSub, marginBottom: 5, textTransform: "uppercase", letterSpacing: 0.6 }}>
+            {label}{required && <span style={{ color: C.danger }}> *</span>}
+          </label>
+          {children}
+        </div>
+      );
+    }
+
+    function Toast({ msg, type }) {
+      const bg = type === "error" ? C.dangerLight : type === "warning" ? C.warningLight : C.successLight;
+      const color = type === "error" ? C.danger : type === "warning" ? C.warning : C.success;
+      return <div style={{ position: "fixed", top: 68, right: 20, background: bg, color, borderRadius: 12, padding: "12px 20px", fontWeight: 700, fontSize: 13, zIndex: 3000, boxShadow: "0 6px 20px rgba(0,0,0,0.12)", maxWidth: 340, border: `1px solid ${color}` }}>{msg}</div>;
+    }
+
+    function ConfirmDialog({ message, onConfirm, onCancel, danger }) {
+      return (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(10,37,64,0.55)", zIndex: 2000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <div style={{ background: C.card, borderRadius: 16, padding: 28, maxWidth: 400, width: "100%", boxShadow: "0 20px 60px rgba(0,0,0,0.25)", textAlign: "center" }}>
+            <div style={{ fontSize: 38, marginBottom: 12 }}>{danger ? "⚠️" : "❓"}</div>
+            <p style={{ fontSize: 15, color: C.text, marginBottom: 22, lineHeight: 1.6 }}>{message}</p>
+            <div style={{ display: "flex", gap: 12, justifyContent: "center" }}>
+              <button onClick={onCancel} style={BS}>Cancel</button>
+              <button onClick={onConfirm} style={danger ? BD : BP}>Confirm</button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── APP ROOT ─────────────────────────────────────────────────────────────
+    function App() {
+      const [user, setUser] = useState(null);
+      const [users, setUsers] = useState(SEED_USERS);
+      const [school, setSchool] = useState(SEED_SCHOOL);
+      const [classes, setClasses] = useState(SEED_CLASSES);
+      const [sessions, setSessions] = useState(SEED_SESSIONS);
+      const [terms, setTerms] = useState(SEED_TERMS);
+      const [feeStructures, setFeeStructures] = useState(SEED_FEE_STRUCTURES);
+      const [students, setStudents] = useState(SEED_STUDENTS);
+      const [payments, setPayments] = useState(SEED_PAYMENTS);
+      const [logs, setLogs] = useState([]);
+      const [page, setPage] = useState("dashboard");
+      const [sideOpen, setSideOpen] = useState(true);
+      const [toast, setToast] = useState(null);
+      const [receiptData, setReceiptData] = useState(null);
+      const [rCounter, setRCounter] = useState(6);
+      const [confirm, setConfirm] = useState(null);
+
+      const addLog = useCallback((action) => setLogs(p => [{ id: genId(), user: user?.name || "System", action, time: new Date().toISOString() }, ...p.slice(0, 99)]), [user]);
+      const notify = useCallback((msg, type = "success") => { setToast({ msg, type }); setTimeout(() => setToast(null), 3200); }, []);
+      const nextRcpt = () => { const n = rCounter + 1; setRCounter(n); return `RCP/${String(n).padStart(3, "0")}`; };
+      const askConfirm = useCallback((message, onConfirm, danger = true) => setConfirm({ message, onConfirm, danger }), []);
+
+      if (!user) return <LoginPage users={users} onLogin={u => setUser(u)} school={school} />;
+
+      const NAV = [
+        { id: "dashboard", icon: "🏠", label: "Dashboard" },
+        { id: "students",  icon: "👨‍🎓", label: "Students" },
+        { id: "payments",  icon: "💳", label: "Payments" },
+        { id: "fees",      icon: "📋", label: "Fee Structure" },
+        { id: "reports",   icon: "📊", label: "Reports" },
+        { id: "classes",   icon: "🏫", label: "Classes" },
+        { id: "sessions",  icon: "📅", label: "Sessions & Terms" },
+        { id: "activity",  icon: "📝", label: "Activity Log" },
+        ...(user.role === ROLES.ADMIN ? [
+          { id: "users",    icon: "👥", label: "User Management" },
+          { id: "settings", icon: "⚙️", label: "Settings" },
+        ] : []),
+        { id: "account", icon: "👤", label: "My Account" },
+      ];
+
+      const SP = { user, users, setUsers, school, setSchool, classes, setClasses, sessions, setSessions, terms, setTerms, feeStructures, setFeeStructures, students, setStudents, payments, setPayments, logs, addLog, notify, setReceiptData, nextRcpt, askConfirm };
+
+      return (
+        <div style={{ display: "flex", minHeight: "100vh", fontFamily: "'Segoe UI','Helvetica Neue',sans-serif", background: C.bg, color: C.text }}>
+          <aside style={{ width: sideOpen ? 238 : 62, background: "linear-gradient(170deg,#0a2540 0%,#0d47a1 55%,#1565c0 100%)", transition: "width 0.28s cubic-bezier(.4,0,.2,1)", flexShrink: 0, display: "flex", flexDirection: "column", position: "sticky", top: 0, height: "100vh", overflowX: "hidden", zIndex: 100 }}>
+            <div style={{ padding: sideOpen ? "18px 14px 14px" : "18px 8px 14px", borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <SchoolLogo logo={school.logo} size={38} fontSize={20} />
+                {sideOpen && <div style={{ overflow: "hidden" }}>
+                  <div style={{ color: "#fff", fontWeight: 800, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{school.name}</div>
+                  <div style={{ color: "rgba(255,255,255,0.45)", fontSize: 10 }}>Fees Management</div>
+                </div>}
+              </div>
+            </div>
+            <nav style={{ flex: 1, padding: "10px 6px", overflowY: "auto" }}>
+              {NAV.map(n => (
+                <button key={n.id} onClick={() => setPage(n.id)} title={n.label}
+                  style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "9px 10px", marginBottom: 2, border: "none", borderRadius: 10, cursor: "pointer", background: page === n.id ? "rgba(255,214,0,0.15)" : "transparent", color: page === n.id ? C.gold : "rgba(255,255,255,0.75)", fontWeight: page === n.id ? 700 : 400, fontSize: 13, textAlign: "left", transition: "all 0.18s", outline: "none" }}>
+                  <span style={{ fontSize: 17, flexShrink: 0 }}>{n.icon}</span>
+                  {sideOpen && <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{n.label}</span>}
+                  {sideOpen && page === n.id && <span style={{ marginLeft: "auto", width: 6, height: 6, borderRadius: "50%", background: C.gold, flexShrink: 0 }} />}
+                </button>
+              ))}
+            </nav>
+            <div style={{ padding: "10px 6px", borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+              <button onClick={() => setUser(null)} title="Logout" style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "9px 10px", border: "none", borderRadius: 10, cursor: "pointer", background: "rgba(239,83,80,0.15)", color: "#ff8a80", fontSize: 13, outline: "none" }}>
+                <span>🚪</span>{sideOpen && "Logout"}
+              </button>
+            </div>
+          </aside>
+
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
+            <header style={{ background: "#fff", borderBottom: `1px solid ${C.border}`, padding: "0 22px", height: 58, display: "flex", alignItems: "center", gap: 14, position: "sticky", top: 0, zIndex: 50, boxShadow: "0 1px 6px rgba(13,71,161,0.07)" }}>
+              <button onClick={() => setSideOpen(o => !o)} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 20, color: C.primary, padding: 4 }}>☰</button>
+              <div style={{ flex: 1 }}><span style={{ fontSize: 15, fontWeight: 800, color: C.primary }}>{NAV.find(n => n.id === page)?.label || "Dashboard"}</span></div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Avatar name={user.name} size={32} color={C.primary} />
+                <div style={{ lineHeight: 1.3 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: C.text }}>{user.name.split(" ")[0]}</div>
+                  <div style={{ fontSize: 10, color: C.textMuted, textTransform: "capitalize" }}>{user.role}</div>
+                </div>
+              </div>
+            </header>
+
+            <main style={{ flex: 1, padding: 22, overflowY: "auto" }}>
+              {toast && <Toast msg={toast.msg} type={toast.type} />}
+              {confirm && <ConfirmDialog message={confirm.message} danger={confirm.danger} onConfirm={() => { confirm.onConfirm(); setConfirm(null); }} onCancel={() => setConfirm(null)} />}
+              {receiptData && <ReceiptModal data={receiptData} school={school} students={students} classes={classes} terms={terms} onClose={() => setReceiptData(null)} />}
+              {page === "dashboard" && <DashboardPage {...SP} setPage={setPage} />}
+              {page === "students"  && <StudentsPage {...SP} />}
+              {page === "payments"  && <PaymentsPage {...SP} />}
+              {page === "fees"      && <FeesPage {...SP} />}
+              {page === "reports"   && <ReportsPage {...SP} />}
+              {page === "classes"   && <ClassesPage {...SP} />}
+              {page === "sessions"  && <SessionsPage {...SP} />}
+              {page === "activity"  && <ActivityPage logs={logs} />}
+              {page === "users"     && user.role === ROLES.ADMIN && <UserManagementPage {...SP} />}
+              {page === "settings"  && user.role === ROLES.ADMIN && <SettingsPage {...SP} />}
+              {page === "account"   && <AccountPage {...SP} />}
+            </main>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── LOGIN ────────────────────────────────────────────────────────────────
+    function LoginPage({ users, onLogin, school }) {
+      const [uname, setUname] = useState("");
+      const [pass, setPass] = useState("");
+      const [err, setErr] = useState("");
+      const [showP, setShowP] = useState(false);
+      const login = () => {
+        const u = users.find(u => (u.username === uname || u.email === uname) && u.password === pass);
+        u ? (setErr(""), onLogin(u)) : setErr("Invalid credentials. Please try again.");
+      };
+      return (
+        <div style={{ minHeight: "100vh", background: "linear-gradient(170deg,#0a2540 0%,#0d47a1 55%,#1565c0 100%)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+          <div style={{ background: "#fff", borderRadius: 22, padding: "44px 40px", width: "100%", maxWidth: 420, boxShadow: "0 40px 100px rgba(0,0,0,0.35)" }}>
+            <div style={{ textAlign: "center", marginBottom: 32 }}>
+              <div style={{ display: "flex", justifyContent: "center", marginBottom: 14 }}><SchoolLogo logo={school.logo} size={70} fontSize={36} /></div>
+              <h1 style={{ margin: 0, fontSize: 22, fontWeight: 900, color: C.primary }}>{school.name}</h1>
+              <p style={{ margin: "6px 0 0", fontSize: 13, color: C.textMuted }}>School Fees Management System</p>
+            </div>
+            {err && <div style={{ background: C.dangerLight, color: C.danger, padding: "10px 14px", borderRadius: 10, fontSize: 13, marginBottom: 16, fontWeight: 600 }}>⚠ {err}</div>}
+            <Field label="Username or Email" required>
+              <input style={IS} value={uname} onChange={e => setUname(e.target.value)} placeholder="admin or accountant" onKeyDown={e => e.key === "Enter" && login()} autoFocus />
+            </Field>
+            <Field label="Password" required>
+              <div style={{ position: "relative" }}>
+                <input style={{ ...IS, paddingRight: 42 }} type={showP ? "text" : "password"} value={pass} onChange={e => setPass(e.target.value)} placeholder="••••••••" onKeyDown={e => e.key === "Enter" && login()} />
+                <button onClick={() => setShowP(s => !s)} style={{ position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 16 }}>{showP ? "🙈" : "👁"}</button>
+              </div>
+            </Field>
+            <button onClick={login} style={{ ...BP, width: "100%", padding: 14, fontSize: 15, borderRadius: 12, marginTop: 6 }}>Sign In →</button>
+            <div style={{ marginTop: 20, padding: 13, background: C.bg, borderRadius: 10, fontSize: 12, color: C.textSub, lineHeight: 1.8 }}>
+              <b>Demo credentials:</b><br />Admin: <code>admin</code> / <code>Admin@123</code><br />Accountant: <code>accountant</code> / <code>Acct@123</code>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── RECEIPT MODAL ────────────────────────────────────────────────────────
+    function ReceiptModal({ data, school, students, classes, terms, onClose }) {
+      const st = students.find(s => s.id === data.studentId);
+      const cls = classes.find(c => c.id === st?.classId);
+      const term = terms.find(t => t.id === data.termId);
+      return (
+        <Modal title="Payment Receipt" onClose={onClose}>
+          <div id="receipt-print" style={{ border: `2px solid ${C.primary}`, borderRadius: 14, padding: 24, fontFamily: "Georgia, serif" }}>
+            <div style={{ textAlign: "center", paddingBottom: 16, marginBottom: 16, borderBottom: `2px solid ${C.primary}` }}>
+              <div style={{ display: "flex", justifyContent: "center", marginBottom: 6 }}><SchoolLogo logo={school.logo} size={54} fontSize={30} /></div>
+              <h2 style={{ margin: "6px 0 0", fontSize: 18, color: C.primary, fontWeight: 900 }}>{school.name}</h2>
+              <p style={{ margin: "4px 0", fontSize: 12, color: C.textSub }}>{school.address}</p>
+              <p style={{ margin: 0, fontSize: 12, color: C.textSub }}>{school.phone} | {school.email}</p>
+              <div style={{ marginTop: 10, fontSize: 12, fontWeight: 800, color: C.primary, letterSpacing: 3, textTransform: "uppercase" }}>Official Payment Receipt</div>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px 20px", marginBottom: 16, fontSize: 13 }}>
+              {[["Receipt No", data.receiptNo], ["Date", data.date], ["Student", st?.fullName], ["Adm No", st?.admNo], ["Class", cls?.name], ["Term", term?.name], ["Parent", st?.parentName], ["Method", data.method]].map(([k, v]) => (
+                <div key={k}><span style={{ color: C.textMuted }}>{k}:</span> <b style={{ color: C.text }}>{v}</b></div>
+              ))}
+            </div>
+            <div style={{ background: C.successLight, borderRadius: 10, padding: "16px 20px", textAlign: "center", marginBottom: 12 }}>
+              <div style={{ fontSize: 11, color: C.textSub, textTransform: "uppercase", letterSpacing: 1 }}>Amount Paid</div>
+              <div style={{ fontSize: 30, fontWeight: 900, color: C.success }}>{fmt(data.amount)}</div>
+              {data.discount > 0 && <div style={{ fontSize: 12, color: C.warning }}>Discount: {fmt(data.discount)}</div>}
+            </div>
+            {data.note && <p style={{ fontSize: 12, color: C.textSub, textAlign: "center", margin: "0 0 12px" }}>Note: {data.note}</p>}
+            <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 12, fontSize: 11, color: C.textMuted, textAlign: "center" }}>{school.receiptFooter}</div>
+          </div>
+          <div style={{ display: "flex", gap: 12, justifyContent: "center", marginTop: 16 }}>
+            <button onClick={() => window.print()} style={BP}>🖨 Print Receipt</button>
+            <button onClick={onClose} style={BS}>Close</button>
+          </div>
+        </Modal>
+      );
+    }
+
+    // ─── DASHBOARD ────────────────────────────────────────────────────────────
+    function DashboardPage({ students, payments, feeStructures, classes, terms, sessions }) {
+      const activeSession = sessions.find(s => s.active);
+      const activeTerms = terms.filter(t => t.sessionId === activeSession?.id);
+      const activeTerm = terms.find(t => t.active);
+      let totalExp = 0, totalColl = 0, totalDebt = 0, fullyPaid = 0, owing = 0;
+      students.forEach(st => activeTerms.forEach(t => {
+        const b = getTermBalance(st.id, t.id, payments, feeStructures, students);
+        totalExp += b.totalFee; totalColl += b.totalPaid;
+        if (b.totalFee > 0) { if (b.balance <= 0) fullyPaid++; else { owing++; totalDebt += b.balance; } }
+      }));
+      const rate = totalExp > 0 ? Math.round((totalColl / totalExp) * 100) : 0;
+      const recent = [...payments].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+      const debtors = students.map(st => {
+        let debt = 0;
+        activeTerms.forEach(t => { const b = getTermBalance(st.id, t.id, payments, feeStructures, students); if (b.balance > 0) debt += b.balance; });
+        return { ...st, debt };
+      }).filter(s => s.debt > 0).sort((a, b) => b.debt - a.debt).slice(0, 5);
+      const clsRevenue = classes.map(cls => {
+        const sts = students.filter(s => s.classId === cls.id);
+        let exp = 0, coll = 0;
+        sts.forEach(st => activeTerms.forEach(t => { const b = getTermBalance(st.id, t.id, payments, feeStructures, students); exp += b.totalFee; coll += b.totalPaid; }));
+        return { ...cls, exp, coll };
+      }).filter(c => c.exp > 0);
+      return (
+        <div>
+          <div style={{ marginBottom: 22 }}>
+            <h2 style={{ margin: 0, fontSize: 20, fontWeight: 900, color: C.primary }}>Dashboard</h2>
+            <p style={{ margin: "4px 0 0", color: C.textMuted, fontSize: 13 }}>{activeSession?.name}{activeTerm ? ` — ${activeTerm.name}` : ""}</p>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 14, marginBottom: 22 }}>
+            <StatCard label="Total Students" value={students.length} icon="👨‍🎓" accent="#ede7f6" />
+            <StatCard label="Expected Revenue" value={fmtS(totalExp)} icon="📋" accent={C.primaryLight} sub={activeSession?.name} />
+            <StatCard label="Total Collected" value={fmtS(totalColl)} icon="💰" accent={C.successLight} sub={`${rate}% collection rate`} />
+            <StatCard label="Outstanding Debt" value={fmtS(totalDebt)} icon="⚠️" accent={C.dangerLight} sub={`${owing} owing`} />
+            <StatCard label="Fully Paid" value={fullyPaid} icon="✅" accent={C.successLight} />
+            <StatCard label="Owing Students" value={owing} icon="🔴" accent={C.dangerLight} />
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
+            <div style={{ background: C.card, borderRadius: 14, padding: 20, border: `1px solid ${C.border}` }}>
+              <h3 style={{ margin: "0 0 16px", fontSize: 14, fontWeight: 800, color: C.primary }}>Revenue by Class</h3>
+              {clsRevenue.map(c => {
+                const pct = c.exp > 0 ? Math.min(100, Math.round((c.coll / c.exp) * 100)) : 0;
+                const barColor = pct >= 80 ? C.success : pct >= 50 ? "#f9a825" : C.danger;
+                return (
+                  <div key={c.id} style={{ marginBottom: 11 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
+                      <span style={{ fontSize: 12, fontWeight: 700 }}>{c.name}</span>
+                      <span style={{ fontSize: 11, color: C.textMuted }}>{fmtS(c.coll)} / {fmtS(c.exp)}</span>
+                    </div>
+                    <div style={{ background: C.bg, borderRadius: 8, height: 7, overflow: "hidden" }}>
+                      <div style={{ width: `${pct}%`, height: "100%", background: barColor, borderRadius: 8 }} />
+                    </div>
+                  </div>
+                );
+              })}
+              {clsRevenue.length === 0 && <p style={{ color: C.textMuted, fontSize: 13 }}>No fee data yet.</p>}
+            </div>
+            <div style={{ background: C.card, borderRadius: 14, padding: 20, border: `1px solid ${C.border}` }}>
+              <h3 style={{ margin: "0 0 16px", fontSize: 14, fontWeight: 800, color: C.primary }}>Top Debtors</h3>
+              {debtors.length === 0 && <p style={{ color: C.textMuted, fontSize: 13 }}>No outstanding debts 🎉</p>}
+              {debtors.map((s, i) => {
+                const cls = classes.find(c => c.id === s.classId);
+                const colors = [C.danger, "#e65100", "#f9a825", C.emerald, C.primary];
+                return (
+                  <div key={s.id} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
+                    <Avatar name={s.fullName} size={34} color={colors[i % 5]} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.fullName}</div>
+                      <div style={{ fontSize: 11, color: C.textMuted }}>{cls?.name}</div>
+                    </div>
+                    <span style={{ fontSize: 13, fontWeight: 800, color: C.danger }}>{fmt(s.debt)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <div style={{ background: C.card, borderRadius: 14, padding: 20, border: `1px solid ${C.border}` }}>
+            <h3 style={{ margin: "0 0 14px", fontSize: 14, fontWeight: 800, color: C.primary }}>Recent Payments</h3>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead><tr style={{ background: C.bg }}>{["Receipt","Student","Amount","Method","Date"].map(h => <th key={h} style={{ textAlign: "left", padding: "8px 12px", color: C.textMuted, fontWeight: 700, fontSize: 11, textTransform: "uppercase" }}>{h}</th>)}</tr></thead>
+              <tbody>
+                {recent.map(p => {
+                  const st = students.find(s => s.id === p.studentId);
+                  return (
+                    <tr key={p.id} style={{ borderBottom: `1px solid ${C.bg}` }}>
+                      <td style={{ padding: "10px 12px", color: C.primary, fontWeight: 700 }}>{p.receiptNo}</td>
+                      <td style={{ padding: "10px 12px", fontWeight: 600 }}>{st?.fullName}</td>
+                      <td style={{ padding: "10px 12px", fontWeight: 800, color: C.success }}>{fmt(p.amount)}</td>
+                      <td style={{ padding: "10px 12px" }}><span style={{ background: C.primaryLight, color: C.primary, borderRadius: 20, padding: "2px 10px", fontSize: 11, fontWeight: 600 }}>{p.method}</span></td>
+                      <td style={{ padding: "10px 12px", color: C.textMuted }}>{p.date}</td>
+                    </tr>
+                  );
+                })}
+                {recent.length === 0 && <tr><td colSpan={5} style={{ padding: 30, textAlign: "center", color: C.textMuted }}>No payments yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── STUDENTS ─────────────────────────────────────────────────────────────
+    function StudentsPage({ students, setStudents, classes, payments, feeStructures, terms, sessions, addLog, notify, askConfirm }) {
+      const [search, setSearch] = useState("");
+      const [fClass, setFClass] = useState("");
+      const [fStatus, setFStatus] = useState("");
+      const [showForm, setShowForm] = useState(false);
+      const [editSt, setEditSt] = useState(null);
+      const [viewSt, setViewSt] = useState(null);
+      const activeSession = sessions.find(s => s.active);
+      const activeTerms = terms.filter(t => t.sessionId === activeSession?.id);
+      const getStatus = (st) => {
+        let f = 0, p = 0;
+        activeTerms.forEach(t => { const b = getTermBalance(st.id, t.id, payments, feeStructures, students); f += b.totalFee; p += b.totalPaid; });
+        return getPayStatus(f, p);
+      };
+      const filtered = students.filter(s => {
+        if (fClass && s.classId !== fClass) return false;
+        if (fStatus && getStatus(s) !== fStatus) return false;
+        const q = search.toLowerCase();
+        return s.fullName.toLowerCase().includes(q) || s.admNo.toLowerCase().includes(q) || (s.parentName || "").toLowerCase().includes(q);
+      });
+      const handleDel = (id) => {
+        const st = students.find(s => s.id === id);
+        askConfirm(`Delete student "${st?.fullName}"? This cannot be undone.`, () => {
+          setStudents(p => p.filter(s => s.id !== id));
+          addLog(`Deleted student: ${st?.fullName}`);
+          notify("Student deleted");
+        }, true);
+      };
+      return (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18, flexWrap: "wrap", gap: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900, color: C.primary }}>Students ({filtered.length})</h2>
+            <button onClick={() => { setEditSt(null); setShowForm(true); }} style={BP}>+ Register Student</button>
+          </div>
+          <div style={{ display: "flex", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
+            <input style={{ ...IS, width: 220 }} placeholder="🔍 Search name, Adm No..." value={search} onChange={e => setSearch(e.target.value)} />
+            <select style={{ ...SS, width: 150 }} value={fClass} onChange={e => setFClass(e.target.value)}>
+              <option value="">All Classes</option>
+              {classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <select style={{ ...SS, width: 155 }} value={fStatus} onChange={e => setFStatus(e.target.value)}>
+              <option value="">All Statuses</option>
+              {Object.keys(STATUS_COLORS).map(s => <option key={s}>{s}</option>)}
+            </select>
+          </div>
+          <div style={{ background: C.card, borderRadius: 14, border: `1px solid ${C.border}`, overflow: "hidden" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead><tr style={{ background: C.bg }}>{["Student","Adm No","Class","Guardian","Status","Actions"].map(h => <th key={h} style={{ textAlign: "left", padding: "11px 14px", color: C.textMuted, fontWeight: 700, fontSize: 11, textTransform: "uppercase" }}>{h}</th>)}</tr></thead>
+              <tbody>
+                {filtered.map(s => {
+                  const cls = classes.find(c => c.id === s.classId);
+                  return (
+                    <tr key={s.id} style={{ borderBottom: `1px solid ${C.bg}` }}>
+                      <td style={{ padding: "11px 14px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                          <Avatar name={s.fullName} size={34} color={s.gender === "Female" ? "#ad1457" : C.primary} />
+                          <div><div style={{ fontWeight: 700 }}>{s.fullName}</div><div style={{ fontSize: 11, color: C.textMuted }}>{s.gender} · {s.dob}</div></div>
+                        </div>
+                      </td>
+                      <td style={{ padding: "11px 14px", fontWeight: 700, color: C.primary }}>{s.admNo}</td>
+                      <td style={{ padding: "11px 14px", color: C.textSub }}>{cls?.name}</td>
+                      <td style={{ padding: "11px 14px" }}><div style={{ fontSize: 12, fontWeight: 600 }}>{s.parentName}</div><div style={{ fontSize: 11, color: C.textMuted }}>{s.parentPhone}</div></td>
+                      <td style={{ padding: "11px 14px" }}><Badge status={getStatus(s)} /></td>
+                      <td style={{ padding: "11px 14px" }}>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button onClick={() => setViewSt(s)} style={{ ...BS, padding: "4px 10px", fontSize: 11 }}>View</button>
+                          <button onClick={() => { setEditSt(s); setShowForm(true); }} style={{ ...BS, padding: "4px 10px", fontSize: 11 }}>Edit</button>
+                          <button onClick={() => handleDel(s.id)} style={{ ...BD, padding: "4px 10px", fontSize: 11 }}>Del</button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filtered.length === 0 && <tr><td colSpan={6} style={{ padding: 40, textAlign: "center", color: C.textMuted }}>No students found.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          {showForm && <StudentForm student={editSt} classes={classes} students={students} onSave={s => { if (editSt) { setStudents(p => p.map(x => x.id === s.id ? s : x)); notify("Student updated!"); addLog(`Updated: ${s.fullName}`); } else { setStudents(p => [...p, s]); notify("Student registered!"); addLog(`Registered: ${s.fullName}`); } setShowForm(false); }} onClose={() => setShowForm(false)} />}
+          {viewSt && <StudentDetailModal student={viewSt} classes={classes} payments={payments} feeStructures={feeStructures} terms={terms} sessions={sessions} students={students} onClose={() => setViewSt(null)} />}
+        </div>
+      );
+    }
+
+    function StudentForm({ student, classes, students, onSave, onClose }) {
+      const [f, setF] = useState(student || { fullName: "", admNo: "", classId: classes[0]?.id || "", gender: "Male", dob: "", address: "", parentName: "", parentPhone: "", createdAt: new Date().toISOString().slice(0, 10) });
+      useEffect(() => { if (!student) setF(x => ({ ...x, admNo: genAdmNo(students) })); }, []);
+      const s = (k, v) => setF(x => ({ ...x, [k]: v }));
+      const save = () => { if (!f.fullName || !f.classId) return alert("Name and class required."); onSave({ ...f, id: student?.id || genId() }); };
+      return (
+        <Modal title={student ? "Edit Student" : "Register Student"} onClose={onClose} wide>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 16px" }}>
+            <Field label="Full Name" required><input style={IS} value={f.fullName} onChange={e => s("fullName", e.target.value)} /></Field>
+            <Field label="Admission No"><input style={IS} value={f.admNo} onChange={e => s("admNo", e.target.value)} /></Field>
+            <Field label="Class" required><select style={SS} value={f.classId} onChange={e => s("classId", e.target.value)}>{classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+            <Field label="Gender"><select style={SS} value={f.gender} onChange={e => s("gender", e.target.value)}>{GENDERS.map(g => <option key={g}>{g}</option>)}</select></Field>
+            <Field label="Date of Birth"><input type="date" style={IS} value={f.dob} onChange={e => s("dob", e.target.value)} /></Field>
+            <Field label="Parent/Guardian Name"><input style={IS} value={f.parentName} onChange={e => s("parentName", e.target.value)} /></Field>
+            <Field label="Parent Phone"><input style={IS} value={f.parentPhone} onChange={e => s("parentPhone", e.target.value)} /></Field>
+            <Field label="Address"><input style={IS} value={f.address} onChange={e => s("address", e.target.value)} /></Field>
+          </div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 8 }}>
+            <button onClick={onClose} style={BS}>Cancel</button>
+            <button onClick={save} style={BP}>{student ? "Update" : "Register"} Student</button>
+          </div>
+        </Modal>
+      );
+    }
+
+    function StudentDetailModal({ student, classes, payments, feeStructures, terms, sessions, students, onClose }) {
+      const cls = classes.find(c => c.id === student.classId);
+      const sPayments = payments.filter(p => p.studentId === student.id);
+      let grandFee = 0, grandPaid = 0;
+      sessions.forEach(ses => terms.filter(t => t.sessionId === ses.id).forEach(t => { const b = getTermBalance(student.id, t.id, payments, feeStructures, students); grandFee += b.totalFee; grandPaid += b.totalPaid; }));
+      return (
+        <Modal title="Student Details" onClose={onClose} wide>
+          <div style={{ display: "flex", gap: 18, marginBottom: 20 }}>
+            <Avatar name={student.fullName} size={64} color={student.gender === "Female" ? "#ad1457" : C.primary} />
+            <div style={{ flex: 1 }}>
+              <h3 style={{ margin: "0 0 4px", fontSize: 18, color: C.primary, fontWeight: 900 }}>{student.fullName}</h3>
+              <p style={{ margin: "0 0 2px", color: C.textSub, fontSize: 13 }}>{student.admNo} · {cls?.name} · {student.gender}</p>
+              <p style={{ margin: 0, color: C.textMuted, fontSize: 12 }}>{student.parentName} | {student.parentPhone}</p>
+            </div>
+            <Badge status={getPayStatus(grandFee, grandPaid)} />
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12, background: C.bg, borderRadius: 10, padding: 14, marginBottom: 18 }}>
+            {[["Total Expected", fmt(grandFee), C.primary], ["Total Paid", fmt(grandPaid), C.success], ["Outstanding", fmt(Math.max(0, grandFee - grandPaid)), grandFee > grandPaid ? C.danger : C.success]].map(([l, v, col]) => (
+              <div key={l}><div style={{ fontSize: 11, color: C.textMuted }}>{l}</div><div style={{ fontWeight: 800, color: col, fontSize: 15 }}>{v}</div></div>
+            ))}
+          </div>
+          <h4 style={{ margin: "0 0 10px", color: C.primary, fontSize: 13, fontWeight: 800 }}>Term Breakdown</h4>
+          {sessions.map(ses => {
+            const rows = terms.filter(t => t.sessionId === ses.id).map(t => ({ ...t, ...getTermBalance(student.id, t.id, payments, feeStructures, students) })).filter(t => t.totalFee > 0);
+            if (!rows.length) return null;
+            return (
+              <div key={ses.id} style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: C.textSub, marginBottom: 6 }}>{ses.name}</div>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                  <thead><tr style={{ background: C.bg }}>{["Term","Fee","Paid","Balance","Status"].map(h => <th key={h} style={{ textAlign: "left", padding: "6px 10px", color: C.textMuted, fontWeight: 700 }}>{h}</th>)}</tr></thead>
+                  <tbody>{rows.map(t => (
+                    <tr key={t.id} style={{ borderBottom: `1px solid ${C.bg}` }}>
+                      <td style={{ padding: "7px 10px", fontWeight: 600 }}>{t.name}</td>
+                      <td style={{ padding: "7px 10px" }}>{fmt(t.totalFee)}</td>
+                      <td style={{ padding: "7px 10px", color: C.success, fontWeight: 600 }}>{fmt(t.totalPaid)}</td>
+                      <td style={{ padding: "7px 10px", fontWeight: 700, color: t.balance > 0 ? C.danger : C.success }}>{fmt(Math.abs(t.balance))}{t.balance < 0 ? " (CR)" : ""}</td>
+                      <td style={{ padding: "7px 10px" }}><Badge status={getPayStatus(t.totalFee, t.totalPaid)} /></td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            );
+          })}
+          <h4 style={{ margin: "16px 0 10px", color: C.primary, fontSize: 13, fontWeight: 800 }}>Payment History</h4>
+          {sPayments.length === 0 && <p style={{ color: C.textMuted, fontSize: 13 }}>No payments recorded.</p>}
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+            <thead><tr style={{ background: C.bg }}>{["Receipt","Amount","Method","Date","Note"].map(h => <th key={h} style={{ textAlign: "left", padding: "6px 10px", color: C.textMuted, fontWeight: 700 }}>{h}</th>)}</tr></thead>
+            <tbody>{sPayments.map(p => (
+              <tr key={p.id} style={{ borderBottom: `1px solid ${C.bg}` }}>
+                <td style={{ padding: "7px 10px", color: C.primary, fontWeight: 700 }}>{p.receiptNo}</td>
+                <td style={{ padding: "7px 10px", fontWeight: 800, color: C.success }}>{fmt(p.amount)}</td>
+                <td style={{ padding: "7px 10px" }}>{p.method}</td>
+                <td style={{ padding: "7px 10px", color: C.textMuted }}>{p.date}</td>
+                <td style={{ padding: "7px 10px", color: C.textMuted }}>{p.note}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </Modal>
+      );
+    }
+
+    // ─── PAYMENTS ─────────────────────────────────────────────────────────────
+    function PaymentsPage({ students, payments, setPayments, feeStructures, classes, terms, sessions, addLog, notify, setReceiptData, nextRcpt, askConfirm }) {
+      const [showForm, setShowForm] = useState(false);
+      const [fTerm, setFTerm] = useState("");
+      const [fSt, setFSt] = useState("");
+      const [fMethod, setFMethod] = useState("");
+      const filtered = payments.filter(p => {
+        if (fTerm && p.termId !== fTerm) return false;
+        if (fMethod && p.method !== fMethod) return false;
+        if (fSt && !students.find(s => s.id === p.studentId)?.fullName.toLowerCase().includes(fSt.toLowerCase())) return false;
+        return true;
+      }).sort((a, b) => b.date.localeCompare(a.date));
+      const total = filtered.reduce((s, p) => s + Number(p.amount), 0);
+      const handleDel = (id) => {
+        const p = payments.find(x => x.id === id);
+        askConfirm(`Delete payment record ${p?.receiptNo}? This cannot be undone.`, () => {
+          setPayments(prev => prev.filter(x => x.id !== id));
+          notify("Payment deleted");
+          addLog(`Deleted payment record ${p?.receiptNo}`);
+        }, true);
+      };
+      return (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18, flexWrap: "wrap", gap: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900, color: C.primary }}>Payments ({filtered.length})</h2>
+            <button onClick={() => setShowForm(true)} style={BP}>+ Record Payment</button>
+          </div>
+          <div style={{ display: "flex", gap: 10, marginBottom: 14, flexWrap: "wrap", alignItems: "center" }}>
+            <input style={{ ...IS, width: 200 }} placeholder="🔍 Search student..." value={fSt} onChange={e => setFSt(e.target.value)} />
+            <select style={{ ...SS, width: 200 }} value={fTerm} onChange={e => setFTerm(e.target.value)}>
+              <option value="">All Terms</option>
+              {terms.map(t => { const ses = sessions.find(s => s.id === t.sessionId); return <option key={t.id} value={t.id}>{t.name} — {ses?.name}</option>; })}
+            </select>
+            <select style={{ ...SS, width: 155 }} value={fMethod} onChange={e => setFMethod(e.target.value)}>
+              <option value="">All Methods</option>
+              {PAYMENT_METHODS.map(m => <option key={m}>{m}</option>)}
+            </select>
+            <div style={{ marginLeft: "auto", fontWeight: 800, color: C.success, fontSize: 14 }}>Total: {fmt(total)}</div>
+          </div>
+          <div style={{ background: C.card, borderRadius: 14, border: `1px solid ${C.border}`, overflow: "hidden" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead><tr style={{ background: C.bg }}>{["Receipt","Student","Class","Term","Amount","Method","Date","Actions"].map(h => <th key={h} style={{ textAlign: "left", padding: "11px 14px", color: C.textMuted, fontWeight: 700, fontSize: 11, textTransform: "uppercase" }}>{h}</th>)}</tr></thead>
+              <tbody>
+                {filtered.map(p => {
+                  const st = students.find(s => s.id === p.studentId);
+                  const cls = classes.find(c => c.id === st?.classId);
+                  const term = terms.find(t => t.id === p.termId);
+                  return (
+                    <tr key={p.id} style={{ borderBottom: `1px solid ${C.bg}` }}>
+                      <td style={{ padding: "10px 14px", color: C.primary, fontWeight: 800 }}>{p.receiptNo}</td>
+                      <td style={{ padding: "10px 14px", fontWeight: 700 }}>{st?.fullName}</td>
+                      <td style={{ padding: "10px 14px", color: C.textSub }}>{cls?.name}</td>
+                      <td style={{ padding: "10px 14px", color: C.textSub }}>{term?.name}</td>
+                      <td style={{ padding: "10px 14px", fontWeight: 800, color: C.success }}>{fmt(p.amount)}</td>
+                      <td style={{ padding: "10px 14px" }}><span style={{ background: C.primaryLight, color: C.primary, borderRadius: 20, padding: "2px 10px", fontSize: 11, fontWeight: 600 }}>{p.method}</span></td>
+                      <td style={{ padding: "10px 14px", color: C.textMuted }}>{p.date}</td>
+                      <td style={{ padding: "10px 14px" }}>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button onClick={() => setReceiptData(p)} style={{ ...BS, padding: "4px 10px", fontSize: 11 }}>🖨</button>
+                          <button onClick={() => handleDel(p.id)} style={{ ...BD, padding: "4px 10px", fontSize: 11 }}>Del</button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filtered.length === 0 && <tr><td colSpan={8} style={{ padding: 40, textAlign: "center", color: C.textMuted }}>No payments found.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          {showForm && <PaymentForm students={students} classes={classes} terms={terms} sessions={sessions} feeStructures={feeStructures} payments={payments} onSave={p => { setPayments(prev => [...prev, p]); addLog(`Recorded payment ${p.receiptNo}`); notify("Payment recorded!"); setShowForm(false); setReceiptData(p); }} onClose={() => setShowForm(false)} nextRcpt={nextRcpt} />}
+        </div>
+      );
+    }
+
+    function PaymentForm({ students, classes, terms, sessions, feeStructures, payments, onSave, onClose, nextRcpt }) {
+      const [f, setF] = useState({ studentId: "", termId: "", amount: "", method: "Cash", date: new Date().toISOString().slice(0, 10), note: "", discount: 0 });
+      const s = (k, v) => setF(x => ({ ...x, [k]: v }));
+      const st = students.find(x => x.id === f.studentId);
+      const term = terms.find(x => x.id === f.termId);
+      const fs = st && f.termId ? feeStructures.find(x => x.termId === f.termId && x.classId === st.classId) : null;
+      const totalFee = getTotalFee(fs);
+      const paid = payments.filter(p => p.studentId === f.studentId && p.termId === f.termId).reduce((x, p) => x + Number(p.amount), 0);
+      const balance = totalFee - paid;
+      const save = () => { if (!f.studentId || !f.termId || !f.amount) return alert("Student, term, and amount required."); onSave({ ...f, id: genId(), amount: Number(f.amount), discount: Number(f.discount) || 0, sessionId: term?.sessionId, receiptNo: nextRcpt() }); };
+      return (
+        <Modal title="Record Payment" onClose={onClose}>
+          <Field label="Student" required>
+            <select style={SS} value={f.studentId} onChange={e => s("studentId", e.target.value)}>
+              <option value="">Select student...</option>
+              {students.map(x => { const cls = classes.find(c => c.id === x.classId); return <option key={x.id} value={x.id}>{x.fullName} — {cls?.name}</option>; })}
+            </select>
+          </Field>
+          <Field label="Term" required>
+            <select style={SS} value={f.termId} onChange={e => s("termId", e.target.value)}>
+              <option value="">Select term...</option>
+              {terms.map(t => { const ses = sessions.find(x => x.id === t.sessionId); return <option key={t.id} value={t.id}>{t.name} — {ses?.name}</option>; })}
+            </select>
+          </Field>
+          {fs && (
+            <div style={{ background: C.bg, borderRadius: 10, padding: 12, marginBottom: 14, fontSize: 13 }}>
+              {[["Total Fee", fmt(totalFee), C.text], ["Already Paid", fmt(paid), C.success], ["Balance", fmt(balance), balance > 0 ? C.danger : C.success]].map(([l, v, col]) => (
+                <div key={l} style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}><span style={{ color: C.textMuted }}>{l}:</span><span style={{ fontWeight: 700, color: col }}>{v}</span></div>
+              ))}
+              {balance > 0 && <button onClick={() => s("amount", Math.max(0, balance))} style={{ ...BS, marginTop: 6, fontSize: 11, padding: "4px 12px" }}>Set to balance ({fmt(balance)})</button>}
+            </div>
+          )}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 14px" }}>
+            <Field label="Amount (₦)" required><input type="number" style={IS} value={f.amount} onChange={e => s("amount", e.target.value)} placeholder="0.00" /></Field>
+            <Field label="Discount (₦)"><input type="number" style={IS} value={f.discount} onChange={e => s("discount", e.target.value)} placeholder="0" /></Field>
+            <Field label="Payment Method"><select style={SS} value={f.method} onChange={e => s("method", e.target.value)}>{PAYMENT_METHODS.map(m => <option key={m}>{m}</option>)}</select></Field>
+            <Field label="Date"><input type="date" style={IS} value={f.date} onChange={e => s("date", e.target.value)} /></Field>
+          </div>
+          <Field label="Note"><input style={IS} value={f.note} onChange={e => s("note", e.target.value)} placeholder="e.g. Part payment, full payment..." /></Field>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <button onClick={onClose} style={BS}>Cancel</button>
+            <button onClick={save} style={BP}>Record Payment</button>
+          </div>
+        </Modal>
+      );
+    }
+
+    // ─── FEE STRUCTURE ────────────────────────────────────────────────────────
+    function FeesPage({ feeStructures, setFeeStructures, classes, terms, sessions, notify, askConfirm }) {
+      const [showForm, setShowForm] = useState(false);
+      const [editFs, setEditFs] = useState(null);
+      const [fSession, setFSession] = useState(sessions.find(s => s.active)?.id || "");
+      const filtered = feeStructures.filter(f => !fSession || terms.find(t => t.id === f.termId)?.sessionId === fSession);
+      const handleDel = (id) => {
+        askConfirm("Delete this fee structure? This cannot be undone.", () => {
+          setFeeStructures(p => p.filter(f => f.id !== id));
+          notify("Fee structure deleted");
+        }, true);
+      };
+      return (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18, flexWrap: "wrap", gap: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900, color: C.primary }}>Fee Structures</h2>
+            <button onClick={() => { setEditFs(null); setShowForm(true); }} style={BP}>+ Add Fee Structure</button>
+          </div>
+          <select style={{ ...SS, width: 220, marginBottom: 16 }} value={fSession} onChange={e => setFSession(e.target.value)}>
+            <option value="">All Sessions</option>
+            {sessions.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 14 }}>
+            {filtered.map(fs => {
+              const cls = classes.find(c => c.id === fs.classId);
+              const term = terms.find(t => t.id === fs.termId);
+              const ses = sessions.find(s => s.id === term?.sessionId);
+              return (
+                <div key={fs.id} style={{ background: C.card, borderRadius: 14, border: `1px solid ${C.border}`, padding: 18 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 }}>
+                    <div>
+                      <div style={{ fontWeight: 900, color: C.primary, fontSize: 16 }}>{cls?.name}</div>
+                      <div style={{ fontSize: 12, color: C.textMuted }}>{term?.name} · {ses?.name}</div>
+                    </div>
+                    <div style={{ fontWeight: 900, fontSize: 16 }}>{fmt(getTotalFee(fs))}</div>
+                  </div>
+                  <div style={{ fontSize: 12, borderTop: `1px solid ${C.border}`, paddingTop: 10, marginBottom: 12 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}><span style={{ color: C.textMuted }}>Base Fee</span><span style={{ fontWeight: 700 }}>{fmt(fs.baseFee)}</span></div>
+                    {(fs.extras || []).map((e, i) => <div key={i} style={{ display: "flex", justifyContent: "space-between" }}><span style={{ color: C.textMuted }}>{e.name}</span><span>{fmt(e.amount)}</span></div>)}
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button onClick={() => { setEditFs(fs); setShowForm(true); }} style={{ ...BS, padding: "5px 12px", fontSize: 12 }}>Edit</button>
+                    <button onClick={() => handleDel(fs.id)} style={{ ...BD, padding: "5px 12px", fontSize: 12 }}>Delete</button>
+                  </div>
+                </div>
+              );
+            })}
+            {filtered.length === 0 && <div style={{ gridColumn: "1/-1", padding: 40, textAlign: "center", color: C.textMuted }}>No fee structures found.</div>}
+          </div>
+          {showForm && <FeeStructureForm fs={editFs} classes={classes} terms={terms} sessions={sessions} onSave={fs => { if (editFs) { setFeeStructures(p => p.map(x => x.id === fs.id ? fs : x)); notify("Updated!"); } else { setFeeStructures(p => [...p, fs]); notify("Added!"); } setShowForm(false); }} onClose={() => setShowForm(false)} />}
+        </div>
+      );
+    }
+
+    function FeeStructureForm({ fs, classes, terms, sessions, onSave, onClose }) {
+      const [f, setF] = useState(fs || { classId: classes[0]?.id || "", termId: "", baseFee: "", extras: [] });
+      const s = (k, v) => setF(x => ({ ...x, [k]: v }));
+      const save = () => { if (!f.classId || !f.termId || !f.baseFee) return alert("Class, term and base fee required."); onSave({ ...f, id: fs?.id || genId(), baseFee: Number(f.baseFee), extras: (f.extras || []).map(e => ({ ...e, amount: Number(e.amount) })) }); };
+      return (
+        <Modal title={fs ? "Edit Fee Structure" : "Add Fee Structure"} onClose={onClose}>
+          <Field label="Class" required><select style={SS} value={f.classId} onChange={e => s("classId", e.target.value)}>{classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+          <Field label="Term" required><select style={SS} value={f.termId} onChange={e => s("termId", e.target.value)}><option value="">Select term...</option>{terms.map(t => { const ses = sessions.find(x => x.id === t.sessionId); return <option key={t.id} value={t.id}>{t.name} — {ses?.name}</option>; })}</select></Field>
+          <Field label="Base School Fee (₦)" required><input type="number" style={IS} value={f.baseFee} onChange={e => s("baseFee", e.target.value)} placeholder="50000" /></Field>
+          <div style={{ marginBottom: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: C.textSub, textTransform: "uppercase", letterSpacing: 0.6 }}>Extra Charges</label>
+              <button onClick={() => setF(x => ({ ...x, extras: [...(x.extras || []), { name: "", amount: 0 }] }))} style={{ ...BS, padding: "3px 10px", fontSize: 11 }}>+ Add</button>
+            </div>
+            {(f.extras || []).map((e, i) => (
+              <div key={i} style={{ display: "flex", gap: 8, marginBottom: 8, alignItems: "center" }}>
+                <input style={{ ...IS, flex: 2 }} value={e.name} onChange={ev => { const ex = [...f.extras]; ex[i] = { ...ex[i], name: ev.target.value }; s("extras", ex); }} placeholder="e.g. Uniform, Books" />
+                <input type="number" style={{ ...IS, flex: 1 }} value={e.amount} onChange={ev => { const ex = [...f.extras]; ex[i] = { ...ex[i], amount: ev.target.value }; s("extras", ex); }} placeholder="0" />
+                <button onClick={() => s("extras", f.extras.filter((_, j) => j !== i))} style={{ background: "none", border: "none", color: C.danger, cursor: "pointer", fontSize: 20 }}>✕</button>
+              </div>
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <button onClick={onClose} style={BS}>Cancel</button>
+            <button onClick={save} style={BP}>{fs ? "Update" : "Save"}</button>
+          </div>
+        </Modal>
+      );
+    }
+
+    // ─── REPORTS ──────────────────────────────────────────────────────────────
+    function ReportsPage({ students, payments, feeStructures, classes, terms, sessions }) {
+      const [vSession, setVSession] = useState(sessions.find(s => s.active)?.id || sessions[0]?.id || "");
+      const sesTerms = terms.filter(t => t.sessionId === vSession);
+      const clsStats = classes.map(cls => {
+        const sts = students.filter(s => s.classId === cls.id);
+        let exp = 0, coll = 0, debt = 0, fp = 0, ow = 0;
+        sts.forEach(st => sesTerms.forEach(t => {
+          const b = getTermBalance(st.id, t.id, payments, feeStructures, students);
+          exp += b.totalFee; coll += b.totalPaid;
+          if (b.totalFee > 0) { if (b.balance <= 0) fp++; else { ow++; debt += b.balance; } }
+        }));
+        return { ...cls, exp, coll, debt, fp, ow, count: sts.length };
+      }).filter(c => c.count > 0);
+      const grandExp = clsStats.reduce((s, c) => s + c.exp, 0);
+      const grandColl = clsStats.reduce((s, c) => s + c.coll, 0);
+      const grandDebt = clsStats.reduce((s, c) => s + c.debt, 0);
+      return (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900, color: C.primary }}>Reports & Analytics</h2>
+            <select style={{ ...SS, width: 220 }} value={vSession} onChange={e => setVSession(e.target.value)}>{sessions.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 14, marginBottom: 22 }}>
+            <StatCard label="Expected Revenue" value={fmtS(grandExp)} icon="📋" accent={C.primaryLight} />
+            <StatCard label="Total Collected" value={fmtS(grandColl)} icon="💰" accent={C.successLight} sub={grandExp > 0 ? `${Math.round((grandColl / grandExp) * 100)}% rate` : ""} />
+            <StatCard label="Outstanding Debt" value={fmtS(grandDebt)} icon="⚠️" accent={C.dangerLight} />
+          </div>
+          <div style={{ background: C.card, borderRadius: 14, padding: 20, border: `1px solid ${C.border}`, marginBottom: 18 }}>
+            <h3 style={{ margin: "0 0 14px", fontSize: 14, fontWeight: 800, color: C.primary }}>Term-by-Term Breakdown</h3>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead><tr style={{ background: C.bg }}>{["Term","Expected","Collected","Debt","Rate"].map(h => <th key={h} style={{ textAlign: "left", padding: "10px 14px", color: C.textMuted, fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>{h}</th>)}</tr></thead>
+              <tbody>{sesTerms.map(term => {
+                let exp = 0, coll = 0;
+                students.forEach(st => { const b = getTermBalance(st.id, term.id, payments, feeStructures, students); exp += b.totalFee; coll += b.totalPaid; });
+                const rate = exp > 0 ? Math.round((coll / exp) * 100) : 0;
+                const barColor = rate >= 80 ? C.success : rate >= 50 ? "#f9a825" : C.danger;
+                return (
+                  <tr key={term.id} style={{ borderBottom: `1px solid ${C.bg}` }}>
+                    <td style={{ padding: "10px 14px", fontWeight: 700 }}>{term.name}</td>
+                    <td style={{ padding: "10px 14px" }}>{fmt(exp)}</td>
+                    <td style={{ padding: "10px 14px", color: C.success, fontWeight: 700 }}>{fmt(coll)}</td>
+                    <td style={{ padding: "10px 14px", color: exp - coll > 0 ? C.danger : C.success, fontWeight: 700 }}>{fmt(Math.max(0, exp - coll))}</td>
+                    <td style={{ padding: "10px 14px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <div style={{ flex: 1, background: C.bg, borderRadius: 8, height: 8 }}><div style={{ width: `${rate}%`, height: "100%", background: barColor, borderRadius: 8 }} /></div>
+                        <span style={{ fontSize: 12, fontWeight: 700, minWidth: 34 }}>{rate}%</span>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}</tbody>
+            </table>
+          </div>
+          <div style={{ background: C.card, borderRadius: 14, padding: 20, border: `1px solid ${C.border}` }}>
+            <h3 style={{ margin: "0 0 14px", fontSize: 14, fontWeight: 800, color: C.primary }}>Class Financial Summary</h3>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead><tr style={{ background: C.bg }}>{["Class","Students","Expected","Collected","Debt","✅ Paid","🔴 Owing"].map(h => <th key={h} style={{ textAlign: "left", padding: "10px 14px", color: C.textMuted, fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>{h}</th>)}</tr></thead>
+              <tbody>
+                {clsStats.map(c => (
+                  <tr key={c.id} style={{ borderBottom: `1px solid ${C.bg}` }}>
+                    <td style={{ padding: "10px 14px", fontWeight: 800, color: C.primary }}>{c.name}</td>
+                    <td style={{ padding: "10px 14px" }}>{c.count}</td>
+                    <td style={{ padding: "10px 14px" }}>{fmt(c.exp)}</td>
+                    <td style={{ padding: "10px 14px", color: C.success, fontWeight: 700 }}>{fmt(c.coll)}</td>
+                    <td style={{ padding: "10px 14px", color: c.debt > 0 ? C.danger : C.success, fontWeight: 700 }}>{fmt(c.debt)}</td>
+                    <td style={{ padding: "10px 14px", color: C.success, fontWeight: 700 }}>{c.fp}</td>
+                    <td style={{ padding: "10px 14px", color: C.danger, fontWeight: 700 }}>{c.ow}</td>
+                  </tr>
+                ))}
+                <tr style={{ background: C.bg, fontWeight: 800 }}>
+                  <td style={{ padding: "10px 14px" }}>TOTAL</td>
+                  <td style={{ padding: "10px 14px" }}>{students.length}</td>
+                  <td style={{ padding: "10px 14px", color: C.primary }}>{fmt(grandExp)}</td>
+                  <td style={{ padding: "10px 14px", color: C.success }}>{fmt(grandColl)}</td>
+                  <td style={{ padding: "10px 14px", color: C.danger }}>{fmt(grandDebt)}</td>
+                  <td style={{ padding: "10px 14px", color: C.success }}>{clsStats.reduce((s, c) => s + c.fp, 0)}</td>
+                  <td style={{ padding: "10px 14px", color: C.danger }}>{clsStats.reduce((s, c) => s + c.ow, 0)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── CLASSES ──────────────────────────────────────────────────────────────
+    function ClassesPage({ classes, setClasses, students, addLog, notify, askConfirm }) {
+      const [showForm, setShowForm] = useState(false);
+      const [editC, setEditC] = useState(null);
+      const [f, setF] = useState({ name: "", level: "" });
+      const open = (c) => { setF(c ? { name: c.name, level: c.level } : { name: "", level: "" }); setEditC(c || null); setShowForm(true); };
+      const save = () => {
+        if (!f.name) return alert("Class name required.");
+        if (editC) { setClasses(p => p.map(c => c.id === editC.id ? { ...c, ...f, level: Number(f.level) } : c)); notify("Updated!"); addLog(`Updated class: ${f.name}`); }
+        else { setClasses(p => [...p, { id: genId(), name: f.name, level: Number(f.level) || p.length + 1 }]); notify("Added!"); addLog(`Added class: ${f.name}`); }
+        setShowForm(false);
+      };
+      const del = (id) => {
+        const c = classes.find(x => x.id === id);
+        const cnt = students.filter(s => s.classId === id).length;
+        askConfirm(`Delete class "${c?.name}"?${cnt ? ` ${cnt} student(s) are in this class.` : ""} This cannot be undone.`, () => {
+          setClasses(p => p.filter(x => x.id !== id));
+          notify("Class deleted");
+          addLog(`Deleted class: ${c?.name}`);
+        }, true);
+      };
+      return (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900, color: C.primary }}>Classes ({classes.length})</h2>
+            <button onClick={() => open(null)} style={BP}>+ Add Class</button>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 14 }}>
+            {[...classes].sort((a, b) => a.level - b.level).map(c => {
+              const cnt = students.filter(s => s.classId === c.id).length;
+              return (
+                <div key={c.id} style={{ background: C.card, borderRadius: 14, border: `1px solid ${C.border}`, padding: 20, textAlign: "center" }}>
+                  <div style={{ fontSize: 36, marginBottom: 8 }}>🏫</div>
+                  <div style={{ fontWeight: 900, fontSize: 16, color: C.primary, marginBottom: 4 }}>{c.name}</div>
+                  <div style={{ fontSize: 12, color: C.textMuted, marginBottom: 14 }}>{cnt} student{cnt !== 1 ? "s" : ""}</div>
+                  <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+                    <button onClick={() => open(c)} style={{ ...BS, padding: "5px 12px", fontSize: 12 }}>Edit</button>
+                    <button onClick={() => del(c.id)} style={{ ...BD, padding: "5px 12px", fontSize: 12 }}>Del</button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {showForm && (
+            <Modal title={editC ? "Edit Class" : "Add Class"} onClose={() => setShowForm(false)}>
+              <Field label="Class Name" required><input style={IS} value={f.name} onChange={e => setF(x => ({ ...x, name: e.target.value }))} placeholder="e.g. Primary 6, JSS 1" /></Field>
+              <Field label="Level (for sorting)"><input type="number" style={IS} value={f.level} onChange={e => setF(x => ({ ...x, level: e.target.value }))} placeholder="1, 2, 3..." /></Field>
+              <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                <button onClick={() => setShowForm(false)} style={BS}>Cancel</button>
+                <button onClick={save} style={BP}>{editC ? "Update" : "Add"} Class</button>
+              </div>
+            </Modal>
+          )}
+        </div>
+      );
+    }
+
+    // ─── SESSIONS & TERMS ─────────────────────────────────────────────────────
+    function SessionsPage({ sessions, setSessions, terms, setTerms, addLog, notify, askConfirm }) {
+      const [showSF, setShowSF] = useState(false);
+      const [showTF, setShowTF] = useState(false);
+      const [editS, setEditS] = useState(null);
+      const [editT, setEditT] = useState(null);
+      const [sf, setSF] = useState({ name: "" });
+      const [tf, setTF] = useState({ sessionId: "", name: "", startDate: "", endDate: "" });
+      const saveSession = () => {
+        if (!sf.name) return alert("Session name required.");
+        if (editS) { setSessions(p => p.map(s => s.id === editS.id ? { ...s, name: sf.name } : s)); notify("Updated!"); }
+        else { setSessions(p => [...p, { id: genId(), name: sf.name, active: false }]); notify("Session added!"); }
+        setShowSF(false); addLog(`Saved session: ${sf.name}`);
+      };
+      const delSession = (id) => {
+        const ses = sessions.find(s => s.id === id);
+        askConfirm(`Delete session "${ses?.name}" and all its terms?`, () => {
+          setSessions(p => p.filter(s => s.id !== id));
+          setTerms(p => p.filter(t => t.sessionId !== id));
+          notify("Session deleted");
+        }, true);
+      };
+      const saveTerm = () => {
+        if (!tf.name || !tf.sessionId) return alert("Term name required.");
+        if (editT) { setTerms(p => p.map(t => t.id === editT.id ? { ...t, ...tf } : t)); notify("Updated!"); }
+        else { setTerms(p => [...p, { id: genId(), ...tf, active: false }]); notify("Term added!"); }
+        setShowTF(false); addLog(`Saved term: ${tf.name}`);
+      };
+      const delTerm = (id) => {
+        const t = terms.find(x => x.id === id);
+        askConfirm(`Delete term "${t?.name}"?`, () => { setTerms(p => p.filter(x => x.id !== id)); notify("Term deleted"); }, true);
+      };
+      return (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900, color: C.primary }}>Sessions & Terms</h2>
+            <button onClick={() => { setSF({ name: "" }); setEditS(null); setShowSF(true); }} style={BP}>+ Add Session</button>
+          </div>
+          {sessions.map(ses => (
+            <div key={ses.id} style={{ background: C.card, borderRadius: 14, border: `2px solid ${ses.active ? C.primary : C.border}`, padding: 18, marginBottom: 16 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span style={{ fontSize: 22 }}>📅</span>
+                  <div>
+                    <div style={{ fontWeight: 900, fontSize: 15, color: C.primary }}>{ses.name}</div>
+                    {ses.active && <span style={{ background: C.successLight, color: C.success, borderRadius: 20, padding: "2px 10px", fontSize: 11, fontWeight: 700 }}>Active Session</span>}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {!ses.active && <button onClick={() => setSessions(p => p.map(s => ({ ...s, active: s.id === ses.id })))} style={{ ...BS, padding: "5px 12px", fontSize: 12 }}>Set Active</button>}
+                  <button onClick={() => { setSF({ name: ses.name }); setEditS(ses); setShowSF(true); }} style={{ ...BS, padding: "5px 12px", fontSize: 12 }}>Edit</button>
+                  <button onClick={() => delSession(ses.id)} style={{ ...BD, padding: "5px 12px", fontSize: 12 }}>Delete</button>
+                  <button onClick={() => { setTF({ sessionId: ses.id, name: "", startDate: "", endDate: "" }); setEditT(null); setShowTF(true); }} style={BP}>+ Term</button>
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: 10 }}>
+                {terms.filter(t => t.sessionId === ses.id).map(term => (
+                  <div key={term.id} style={{ background: term.active ? C.primaryLight : C.bg, borderRadius: 10, padding: 12, border: `1px solid ${term.active ? "#90caf9" : C.border}` }}>
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <div>
+                        <div style={{ fontWeight: 800, color: C.primary, fontSize: 13 }}>{term.name}</div>
+                        {term.active && <span style={{ fontSize: 10, color: C.primary, fontWeight: 700 }}>● Active</span>}
+                        <div style={{ fontSize: 11, color: C.textMuted, marginTop: 3 }}>{term.startDate} → {term.endDate}</div>
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        {!term.active && <button onClick={() => setTerms(p => p.map(t => ({ ...t, active: t.id === term.id })))} style={{ ...BS, padding: "2px 8px", fontSize: 10 }}>Activate</button>}
+                        <button onClick={() => { setTF({ ...term }); setEditT(term); setShowTF(true); }} style={{ ...BS, padding: "2px 8px", fontSize: 10 }}>Edit</button>
+                        <button onClick={() => delTerm(term.id)} style={{ ...BD, padding: "2px 8px", fontSize: 10 }}>Del</button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                {terms.filter(t => t.sessionId === ses.id).length === 0 && <div style={{ color: C.textMuted, fontSize: 13, padding: 8 }}>No terms added yet.</div>}
+              </div>
+            </div>
+          ))}
+          {showSF && (
+            <Modal title={editS ? "Edit Session" : "Add Session"} onClose={() => setShowSF(false)}>
+              <Field label="Session Name" required><input style={IS} value={sf.name} onChange={e => setSF(f => ({ ...f, name: e.target.value }))} placeholder="e.g. 2026/2027 Session" /></Field>
+              <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                <button onClick={() => setShowSF(false)} style={BS}>Cancel</button>
+                <button onClick={saveSession} style={BP}>{editS ? "Update" : "Add"} Session</button>
+              </div>
+            </Modal>
+          )}
+          {showTF && (
+            <Modal title={editT ? "Edit Term" : "Add Term"} onClose={() => setShowTF(false)}>
+              <Field label="Term Name" required><input style={IS} value={tf.name} onChange={e => setTF(f => ({ ...f, name: e.target.value }))} placeholder="e.g. First Term" /></Field>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 14px" }}>
+                <Field label="Start Date"><input type="date" style={IS} value={tf.startDate} onChange={e => setTF(f => ({ ...f, startDate: e.target.value }))} /></Field>
+                <Field label="End Date"><input type="date" style={IS} value={tf.endDate} onChange={e => setTF(f => ({ ...f, endDate: e.target.value }))} /></Field>
+              </div>
+              <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                <button onClick={() => setShowTF(false)} style={BS}>Cancel</button>
+                <button onClick={saveTerm} style={BP}>{editT ? "Update" : "Add"} Term</button>
+              </div>
+            </Modal>
+          )}
+        </div>
+      );
+    }
+
+    // ─── ACTIVITY LOG ─────────────────────────────────────────────────────────
+    function ActivityPage({ logs }) {
+      return (
+        <div>
+          <h2 style={{ margin: "0 0 18px", fontSize: 18, fontWeight: 900, color: C.primary }}>Activity Log</h2>
+          {logs.length === 0 && <div style={{ background: C.card, borderRadius: 14, padding: 40, textAlign: "center", color: C.textMuted, border: `1px solid ${C.border}` }}>No activity yet.</div>}
+          <div style={{ background: C.card, borderRadius: 14, border: `1px solid ${C.border}`, overflow: "hidden" }}>
+            {logs.map((log, i) => (
+              <div key={log.id} style={{ display: "flex", alignItems: "center", gap: 14, padding: "12px 16px", borderBottom: i < logs.length - 1 ? `1px solid ${C.bg}` : "none" }}>
+                <div style={{ width: 36, height: 36, borderRadius: "50%", background: C.primaryLight, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16, flexShrink: 0 }}>📝</div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{log.action}</div>
+                  <div style={{ fontSize: 11, color: C.textMuted }}>{log.user} · {new Date(log.time).toLocaleString()}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // ─── USER MANAGEMENT ──────────────────────────────────────────────────────
+    function UserManagementPage({ users, setUsers, addLog, notify, askConfirm }) {
+      const [showForm, setShowForm] = useState(false);
+      const [editU, setEditU] = useState(null);
+      const [resetTarget, setResetTarget] = useState(null);
+      const handleDel = (id) => {
+        const u = users.find(x => x.id === id);
+        if (u?.isSystemAdmin) return notify("The system administrator account cannot be deleted.", "error");
+        askConfirm(`Delete account "${u?.name}"? They will no longer be able to log in.`, () => {
+          setUsers(p => p.filter(x => x.id !== id));
+          notify("Account deleted");
+          addLog(`Deleted user account: ${u?.name}`);
+        }, true);
+      };
+      return (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18, flexWrap: "wrap", gap: 12 }}>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900, color: C.primary }}>User Management</h2>
+              <p style={{ margin: "4px 0 0", fontSize: 12, color: C.textMuted }}>Manage accountant accounts. The system admin is protected.</p>
+            </div>
+            <button onClick={() => { setEditU(null); setShowForm(true); }} style={BP}>+ Add Account</button>
+          </div>
+          <div style={{ background: C.card, borderRadius: 14, border: `1px solid ${C.border}`, overflow: "hidden" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead><tr style={{ background: C.bg }}>{["User","Username","Email","Role","Actions"].map(h => <th key={h} style={{ textAlign: "left", padding: "11px 16px", color: C.textMuted, fontWeight: 700, fontSize: 11, textTransform: "uppercase" }}>{h}</th>)}</tr></thead>
+              <tbody>
+                {users.map(u => (
+                  <tr key={u.id} style={{ borderBottom: `1px solid ${C.bg}` }}>
+                    <td style={{ padding: "12px 16px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                        <Avatar name={u.name} size={36} color={u.role === ROLES.ADMIN ? C.primary : C.emerald} />
+                        <div>
+                          <div style={{ fontWeight: 700 }}>{u.name}</div>
+                          {u.isSystemAdmin && <span style={{ fontSize: 10, background: C.primaryLight, color: C.primary, borderRadius: 20, padding: "1px 8px", fontWeight: 700 }}>System Admin</span>}
+                        </div>
+                      </div>
+                    </td>
+                    <td style={{ padding: "12px 16px", color: C.textSub, fontWeight: 600 }}>{u.username}</td>
+                    <td style={{ padding: "12px 16px", color: C.textSub }}>{u.email}</td>
+                    <td style={{ padding: "12px 16px" }}>
+                      <span style={{ background: u.role === ROLES.ADMIN ? C.primaryLight : C.emeraldLight, color: u.role === ROLES.ADMIN ? C.primary : C.emerald, borderRadius: 20, padding: "3px 12px", fontSize: 11, fontWeight: 700, textTransform: "capitalize" }}>{u.role}</span>
+                    </td>
+                    <td style={{ padding: "12px 16px" }}>
+                      {!u.isSystemAdmin ? (
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button onClick={() => { setEditU(u); setShowForm(true); }} style={{ ...BS, padding: "4px 10px", fontSize: 11 }}>Edit</button>
+                          <button onClick={() => setResetTarget(u)} style={{ ...BS, padding: "4px 10px", fontSize: 11, color: C.warning, borderColor: C.warning }}>Reset PW</button>
+                          <button onClick={() => handleDel(u.id)} style={{ ...BD, padding: "4px 10px", fontSize: 11 }}>Delete</button>
+                        </div>
+                      ) : <span style={{ fontSize: 12, color: C.textMuted, fontStyle: "italic" }}>Protected</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {showForm && <UserForm user={editU} users={users} onSave={u => { if (editU) { setUsers(p => p.map(x => x.id === u.id ? u : x)); notify("Account updated!"); addLog(`Updated: ${u.name}`); } else { setUsers(p => [...p, u]); notify("Account created!"); addLog(`Created account: ${u.name}`); } setShowForm(false); }} onClose={() => setShowForm(false)} />}
+          {resetTarget && <AdminPasswordResetModal target={resetTarget} onSave={pw => { setUsers(p => p.map(u => u.id === resetTarget.id ? { ...u, password: pw } : u)); notify(`Password reset for ${resetTarget.name}`); addLog(`Reset password for: ${resetTarget.name}`); setResetTarget(null); }} onClose={() => setResetTarget(null)} />}
+        </div>
+      );
+    }
+
+    function UserForm({ user, users, onSave, onClose }) {
+      const [f, setF] = useState(user ? { name: user.name, username: user.username, email: user.email } : { name: "", username: "", email: "", password: "", confirmPassword: "" });
+      const [err, setErr] = useState("");
+      const s = (k, v) => setF(x => ({ ...x, [k]: v }));
+      const save = () => {
+        setErr("");
+        if (!f.name || !f.username || !f.email) return setErr("Name, username, and email are required.");
+        if (!user && !f.password) return setErr("Password is required.");
+        if (!user && f.password !== f.confirmPassword) return setErr("Passwords do not match.");
+        if (!user && f.password.length < 6) return setErr("Password must be at least 6 characters.");
+        if (users.find(u => u.username === f.username && u.id !== user?.id)) return setErr("Username already taken.");
+        if (users.find(u => u.email === f.email && u.id !== user?.id)) return setErr("Email already in use.");
+        const saved = user ? { ...user, name: f.name, username: f.username, email: f.email }
+          : { id: genId(), name: f.name, username: f.username, email: f.email, password: f.password, role: ROLES.ACCOUNTANT, isSystemAdmin: false };
+        onSave(saved);
+      };
+      return (
+        <Modal title={user ? "Edit Account" : "Create Accountant Account"} onClose={onClose}>
+          {!user && <div style={{ background: C.primaryLight, border: `1px solid #90caf9`, borderRadius: 10, padding: "10px 14px", marginBottom: 16, fontSize: 12, color: C.primary }}>ℹ️ New accounts are created as <b>Accountant</b> role only.</div>}
+          {err && <div style={{ background: C.dangerLight, color: C.danger, padding: "10px 14px", borderRadius: 10, fontSize: 13, marginBottom: 14, fontWeight: 600 }}>⚠ {err}</div>}
+          <Field label="Full Name" required><input style={IS} value={f.name} onChange={e => s("name", e.target.value)} /></Field>
+          <Field label="Username" required><input style={IS} value={f.username} onChange={e => s("username", e.target.value)} /></Field>
+          <Field label="Email Address" required><input type="email" style={IS} value={f.email} onChange={e => s("email", e.target.value)} /></Field>
+          {!user && <>
+            <Field label="Password" required><input type="password" style={IS} value={f.password} onChange={e => s("password", e.target.value)} placeholder="Min. 6 characters" /></Field>
+            <Field label="Confirm Password" required><input type="password" style={IS} value={f.confirmPassword} onChange={e => s("confirmPassword", e.target.value)} /></Field>
+          </>}
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 8 }}>
+            <button onClick={onClose} style={BS}>Cancel</button>
+            <button onClick={save} style={BP}>{user ? "Update Account" : "Create Account"}</button>
+          </div>
+        </Modal>
+      );
+    }
+
+    function AdminPasswordResetModal({ target, onSave, onClose }) {
+      const [pw, setPw] = useState(""); const [cf, setCf] = useState(""); const [err, setErr] = useState(""); const [show, setShow] = useState(false);
+      const save = () => { setErr(""); if (!pw) return setErr("Password required."); if (pw.length < 6) return setErr("Min. 6 characters."); if (pw !== cf) return setErr("Passwords do not match."); onSave(pw); };
+      return (
+        <Modal title={`Reset Password — ${target.name}`} onClose={onClose}>
+          <div style={{ background: C.warningLight, border: `1px solid #ffc107`, borderRadius: 10, padding: "10px 14px", marginBottom: 16, fontSize: 12, color: C.warning }}>⚠️ Resetting password for <b>{target.name}</b>. Inform them of the new password.</div>
+          {err && <div style={{ background: C.dangerLight, color: C.danger, padding: "10px 14px", borderRadius: 10, fontSize: 13, marginBottom: 14, fontWeight: 600 }}>⚠ {err}</div>}
+          <Field label="New Password" required>
+            <div style={{ position: "relative" }}>
+              <input type={show ? "text" : "password"} style={{ ...IS, paddingRight: 42 }} value={pw} onChange={e => setPw(e.target.value)} placeholder="Min. 6 characters" />
+              <button onClick={() => setShow(s => !s)} style={{ position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 16 }}>{show ? "🙈" : "👁"}</button>
+            </div>
+          </Field>
+          <Field label="Confirm New Password" required><input type={show ? "text" : "password"} style={IS} value={cf} onChange={e => setCf(e.target.value)} /></Field>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <button onClick={onClose} style={BS}>Cancel</button>
+            <button onClick={save} style={BP}>Reset Password</button>
+          </div>
+        </Modal>
+      );
+    }
+
+    // ─── SETTINGS ─────────────────────────────────────────────────────────────
+    function SettingsPage({ school, setSchool, addLog, notify }) {
+      const [f, setF] = useState({ ...school });
+      const logoInputRef = useRef(null);
+      const s = (k, v) => setF(x => ({ ...x, [k]: v }));
+      const handleLogoUpload = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        if (!file.type.startsWith("image/")) return notify("Please upload an image file.", "error");
+        if (file.size > 2 * 1024 * 1024) return notify("Image must be under 2MB.", "error");
+        const reader = new FileReader();
+        reader.onload = (ev) => s("logo", ev.target.result);
+        reader.readAsDataURL(file);
+      };
+      const removeLogo = () => { s("logo", null); if (logoInputRef.current) logoInputRef.current.value = ""; };
+      const save = () => { setSchool(f); addLog("Updated school settings"); notify("Settings saved!"); };
+      return (
+        <div>
+          <h2 style={{ margin: "0 0 18px", fontSize: 18, fontWeight: 900, color: C.primary }}>School Settings</h2>
+          <div style={{ background: "#fff8e1", border: "1px solid #ffc107", borderRadius: 10, padding: "10px 16px", marginBottom: 18, fontSize: 13, color: "#e65100" }}>⚠️ Only Admin accounts can modify school settings.</div>
+          <div style={{ background: C.card, borderRadius: 14, border: `1px solid ${C.border}`, padding: 24, maxWidth: 600 }}>
+            <div style={{ marginBottom: 22 }}>
+              <label style={{ display: "block", fontSize: 11, fontWeight: 700, color: C.textSub, marginBottom: 10, textTransform: "uppercase", letterSpacing: 0.6 }}>School Logo</label>
+              <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
+                <div style={{ width: 80, height: 80, borderRadius: 14, overflow: "hidden", background: C.gold, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 40, border: `2px dashed ${f.logo ? C.primary : C.border}`, flexShrink: 0 }}>
+                  {f.logo ? <img src={f.logo} alt="Logo preview" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : "🏫"}
+                </div>
+                <div>
+                  <p style={{ margin: "0 0 10px", fontSize: 13, color: C.textSub }}>Upload a square image (PNG/JPG, max 2MB). Appears in sidebar, login page, and receipts.</p>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button onClick={() => logoInputRef.current?.click()} style={BP}>{f.logo ? "Change Logo" : "Upload Logo"}</button>
+                    {f.logo && <button onClick={removeLogo} style={BD}>Remove</button>}
+                  </div>
+                  <input ref={logoInputRef} type="file" accept="image/*" style={{ display: "none" }} onChange={handleLogoUpload} />
+                </div>
+              </div>
+            </div>
+            <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 20, marginBottom: 14 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 16px" }}>
+                <Field label="School Name" required><input style={IS} value={f.name} onChange={e => s("name", e.target.value)} /></Field>
+                <Field label="Phone"><input style={IS} value={f.phone} onChange={e => s("phone", e.target.value)} /></Field>
+                <Field label="Email"><input type="email" style={IS} value={f.email} onChange={e => s("email", e.target.value)} /></Field>
+                <Field label="Currency">
+                  <select style={SS} value={f.currency} onChange={e => s("currency", e.target.value)}>
+                    <option value="NGN">NGN (₦)</option><option value="USD">USD ($)</option><option value="GBP">GBP (£)</option>
+                  </select>
+                </Field>
+              </div>
+              <Field label="Address"><input style={IS} value={f.address} onChange={e => s("address", e.target.value)} /></Field>
+              <Field label="Receipt Footer Message"><textarea style={{ ...IS, minHeight: 72, resize: "vertical" }} value={f.receiptFooter} onChange={e => s("receiptFooter", e.target.value)} /></Field>
+            </div>
+            <button onClick={save} style={BP}>Save Settings</button>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── ACCOUNT ──────────────────────────────────────────────────────────────
+    function AccountPage({ user, users, setUsers, addLog, notify }) {
+      const [pf, setPF] = useState({ name: user.name, email: user.email, username: user.username });
+      const [pw, setPW] = useState({ cur: "", nw: "", cf: "" });
+      const [err, setErr] = useState("");
+      const [show, setShow] = useState(false);
+      const saveProfile = () => {
+        if (users.find(u => u.username === pf.username && u.id !== user.id)) return notify("Username taken.", "error");
+        if (users.find(u => u.email === pf.email && u.id !== user.id)) return notify("Email in use.", "error");
+        setUsers(p => p.map(u => u.id === user.id ? { ...u, ...pf } : u));
+        notify("Profile updated!"); addLog("Updated profile");
+      };
+      const changePW = () => {
+        setErr("");
+        const cu = users.find(u => u.id === user.id);
+        if (pw.cur !== cu.password) return setErr("Current password is incorrect.");
+        if (pw.nw.length < 6) return setErr("New password must be at least 6 characters.");
+        if (pw.nw !== pw.cf) return setErr("New passwords do not match.");
+        setUsers(p => p.map(u => u.id === user.id ? { ...u, password: pw.nw } : u));
+        setPW({ cur: "", nw: "", cf: "" }); setErr("");
+        notify("Password changed!"); addLog("Changed password");
+      };
+      return (
+        <div>
+          <h2 style={{ margin: "0 0 18px", fontSize: 18, fontWeight: 900, color: C.primary }}>My Account</h2>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18, maxWidth: 840 }}>
+            <div style={{ background: C.card, borderRadius: 14, border: `1px solid ${C.border}`, padding: 24 }}>
+              <h3 style={{ margin: "0 0 16px", color: C.primary, fontSize: 15, fontWeight: 800 }}>Profile</h3>
+              <div style={{ display: "flex", justifyContent: "center", marginBottom: 20 }}><Avatar name={user.name} size={72} color={C.primary} /></div>
+              <Field label="Full Name"><input style={IS} value={pf.name} onChange={e => setPF(f => ({ ...f, name: e.target.value }))} /></Field>
+              <Field label="Username"><input style={IS} value={pf.username} onChange={e => setPF(f => ({ ...f, username: e.target.value }))} /></Field>
+              <Field label="Email"><input type="email" style={IS} value={pf.email} onChange={e => setPF(f => ({ ...f, email: e.target.value }))} /></Field>
+              <div style={{ background: C.bg, borderRadius: 8, padding: "8px 12px", fontSize: 12, color: C.textSub, marginBottom: 14 }}>
+                Role: <b style={{ textTransform: "capitalize" }}>{user.role}</b>
+                {user.isSystemAdmin && <span style={{ marginLeft: 8, background: C.primaryLight, color: C.primary, borderRadius: 10, padding: "1px 8px", fontSize: 11 }}>System Admin</span>}
+              </div>
+              <button onClick={saveProfile} style={BP}>Save Profile</button>
+            </div>
+            <div style={{ background: C.card, borderRadius: 14, border: `1px solid ${C.border}`, padding: 24 }}>
+              <h3 style={{ margin: "0 0 16px", color: C.primary, fontSize: 15, fontWeight: 800 }}>Change Password</h3>
+              <p style={{ margin: "0 0 14px", fontSize: 12, color: C.textMuted }}>You can update your own password at any time.</p>
+              {err && <div style={{ background: C.dangerLight, color: C.danger, padding: "10px 14px", borderRadius: 10, fontSize: 13, marginBottom: 14, fontWeight: 600 }}>⚠ {err}</div>}
+              <Field label="Current Password">
+                <div style={{ position: "relative" }}>
+                  <input type={show ? "text" : "password"} style={{ ...IS, paddingRight: 42 }} value={pw.cur} onChange={e => setPW(p => ({ ...p, cur: e.target.value }))} />
+                  <button onClick={() => setShow(s => !s)} style={{ position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 16 }}>{show ? "🙈" : "👁"}</button>
+                </div>
+              </Field>
+              <Field label="New Password"><input type={show ? "text" : "password"} style={IS} value={pw.nw} onChange={e => setPW(p => ({ ...p, nw: e.target.value }))} placeholder="Min. 6 characters" /></Field>
+              <Field label="Confirm New Password"><input type={show ? "text" : "password"} style={IS} value={pw.cf} onChange={e => setPW(p => ({ ...p, cf: e.target.value }))} /></Field>
+              <button onClick={changePW} style={BP}>Update Password</button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── RENDER ───────────────────────────────────────────────────────────────
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
